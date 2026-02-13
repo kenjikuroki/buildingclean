@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/app_localizations.dart';
 import '../utils/purchase_manager.dart';
 
 class PremiumUnlockCard extends StatelessWidget {
@@ -6,6 +7,7 @@ class PremiumUnlockCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     return ValueListenableBuilder<bool>(
       valueListenable: PurchaseManager.instance.isPremium,
       builder: (context, isPremium, child) {
@@ -45,23 +47,23 @@ class PremiumUnlockCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 10),
                     // Text section
-                    const Expanded(
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            "プレミアムプランに\nアップグレード",
-                            style: TextStyle(
+                            l10n.premiumCardTitle,
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 16,
                               fontWeight: FontWeight.w900,
                               height: 1.1,
                             ),
                           ),
-                          SizedBox(height: 4),
+                          const SizedBox(height: 4),
                           Text(
-                            "広告を非表示にして集中！",
-                            style: TextStyle(
+                            l10n.premiumCardSubtitle,
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 11,
                             ),
@@ -71,22 +73,46 @@ class PremiumUnlockCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 12),
                     // Purchase button
-                    ElevatedButton(
-                      onPressed: () => PurchaseManager.instance.buyPremium(),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: const Color(0xFFFF9F00),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        shape: const StadiumBorder(),
-                        elevation: 0,
-                      ),
-                      child: const Text(
-                        "購入",
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                        ),
-                      ),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: PurchaseManager.instance.isPurchasing,
+                      builder: (context, isPurchasing, child) {
+                        return ElevatedButton(
+                          onPressed: isPurchasing ? null : () async {
+                            try {
+                              await PurchaseManager.instance.buyPremium();
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Error: $e')),
+                                );
+                              }
+                            }
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: const Color(0xFFFF9F00),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            shape: const StadiumBorder(),
+                            elevation: 0,
+                          ),
+                          child: isPurchasing
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFFFF9F00),
+                                  ),
+                                )
+                              : Text(
+                                  l10n.purchase,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -95,9 +121,9 @@ class PremiumUnlockCard extends StatelessWidget {
             // Restore button below the card
             TextButton(
               onPressed: () => PurchaseManager.instance.restorePurchases(),
-              child: const Text(
-                "購入を復元する",
-                style: TextStyle(color: Colors.grey, fontSize: 12),
+              child: Text(
+                l10n.restorePurchase,
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
               ),
             ),
             const SizedBox(height: 8),

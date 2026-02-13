@@ -5,7 +5,6 @@ import 'package:app_tracking_transparency/app_tracking_transparency.dart';
 
 import 'package:appinio_swiper/appinio_swiper.dart';
 import 'package:auto_size_text/auto_size_text.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import 'widgets/ad_banner.dart';
 import 'utils/ad_manager.dart';
@@ -14,6 +13,16 @@ import 'widgets/premium_unlock_card.dart';
 import 'widgets/special_offer_dialog.dart';
 import 'utils/prefs_helper.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'l10n/app_localizations.dart';
+
+import 'widgets/mode_toggle.dart';
+import 'widgets/premium_upgrade_dialog.dart';
+import 'widgets/category_review_modal.dart';
+import 'widgets/tutorial_overlay.dart';
+import 'models/app_data.dart';
+import 'utils/api_service.dart';
+import 'package:in_app_review/in_app_review.dart';
 
 
 Future<void> main() async {
@@ -34,78 +43,9 @@ Future<void> main() async {
 // 1. Data Models & Helpers
 // -----------------------------------------------------------------------------
 
-class Quiz {
-  final String question;
-  final bool isCorrect;
-  final String explanation;
-  final String? imagePath;
+// Data Models & Helpers are now in lib/models/app_data.dart
+// QuizData is replaced by ApiService and dynamic AppData in _MyHomePageState
 
-  Quiz({
-    required this.question,
-    required this.isCorrect,
-    required this.explanation,
-    this.imagePath,
-  });
-
-  factory Quiz.fromJson(Map<String, dynamic> json) {
-    dynamic imagePathVal = json['imagePath'];
-    String? finalImagePath;
-    if (imagePathVal is List) {
-      if (imagePathVal.isNotEmpty) {
-        finalImagePath = imagePathVal.first as String?;
-      }
-    } else if (imagePathVal is String) {
-      finalImagePath = imagePathVal;
-    }
-
-    return Quiz(
-      question: (json['question'] as String).replaceAll('\n', ''),
-      isCorrect: json['isCorrect'] as bool,
-      explanation: json['explanation'] as String,
-      imagePath: finalImagePath,
-    );
-  }
-}
-
-// PrefsHelper moved to lib/utils/prefs_helper.dart
-
-class QuizData {
-  static Map<String, List<Quiz>> _data = {};
-
-  static Future<void> load() async {
-    try {
-      final String jsonString = await rootBundle.loadString('assets/quiz_data.json');
-      final Map<String, dynamic> jsonData = json.decode(jsonString);
-
-      _data = {};
-      jsonData.forEach((key, value) {
-        if (value is List) {
-          _data[key] = value.map((q) => Quiz.fromJson(q)).toList();
-        }
-      });
-    } catch (e) {
-      debugPrint("Error loading quiz data: $e");
-      _data = {};
-    }
-  }
-
-  static List<Quiz> get part1 => _data['part1'] ?? [];
-  static List<Quiz> get part2 => _data['part2'] ?? [];
-  static List<Quiz> get part3 => _data['part3'] ?? [];
-  static List<Quiz> get part4 => _data['part4'] ?? [];
-
-
-  static List<Quiz> getQuizzesFromTexts(List<String> texts) {
-    final allQuizzes = [
-      ...part1,
-      ...part2,
-      ...part3,
-      ...part4,
-
-    ];
-    return allQuizzes.where((q) => texts.contains(q.question)).toList();
-  }
-}
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -113,8 +53,18 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'ドローン資格 二等',
+      title: 'ビルクリーニング',
       debugShowCheckedModeBanner: false,
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale('ja', ''),
+      ],
+      locale: const Locale('ja', ''),
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: const Color(0xFF0F172A),
@@ -153,6 +103,9 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   int _weaknessCount = 0;
   bool _isLoading = true;
+  bool _isSequentialMode = false;
+  Map<String, int> _categoryWeaknessCounts = {};
+  AppData? _appData;
 
   @override
   void initState() {
@@ -174,7 +127,18 @@ class _HomePageState extends State<HomePage> {
     // 4. Preload Ads
     AdManager.instance.preloadAd('home');
 
-    await QuizData.load();
+    // Load dynamic data from GAS
+    final apiService = ApiService();
+    _appData = await apiService.loadAppData('buildClean');
+
+    if (_appData != null) {
+      AdManager.instance.setAdUnitIds(
+        bannerId: _appData!.config.adBannerId,
+        interstitialId: _appData!.config.adInterstitialId,
+      );
+      // PurchaseManager.instance.setProductId(_appData!.config.premiumProductId);
+    }
+
     await _loadUserData();
     if (mounted) {
       setState(() {
@@ -185,23 +149,45 @@ class _HomePageState extends State<HomePage> {
   
   Future<void> _loadUserData() async {
     final weakList = await PrefsHelper.getWeakQuestions();
+    if (_appData == null) return;
+    
+    // Calculate counts for each category
+    final counts = <String, int>{};
+    
+    for (var entry in _appData!.questions.entries) {
+      final categoryKey = entry.key;
+      final questions = entry.value;
+      final categoryQuestionTexts = questions.map((q) => q.question).toSet();
+      
+      int count = 0;
+      for (var weakText in weakList) {
+        if (categoryQuestionTexts.contains(weakText)) {
+          count++;
+        }
+      }
+      counts[categoryKey] = count;
+    }
+
     if (mounted) {
       setState(() {
         _weaknessCount = weakList.length;
+        _categoryWeaknessCounts = counts;
       });
     }
   }
 
-  void _startQuiz(BuildContext context, List<Quiz> quizList, String categoryKey, {bool isRandom10 = true}) async {
+  void _startQuiz(BuildContext context, List<Quiz> quizList, String categoryKey) async {
     List<Quiz> questionsToUse = List<Quiz>.from(quizList);
     
-    if (isRandom10) {
+    if (!_isSequentialMode) {
+      // Shuffle Mode (10 questions)
       questionsToUse.shuffle();
       if (questionsToUse.length > 10) {
         questionsToUse = questionsToUse.take(10).toList();
       }
     } else {
-      questionsToUse.shuffle();
+      // Sequential Mode (All questions, no shuffle)
+      // They are already in order from the API data
     }
     
     AdManager.instance.preloadAd('result');
@@ -213,7 +199,7 @@ class _HomePageState extends State<HomePage> {
         builder: (context) => QuizPage(
           quizzes: questionsToUse,
           categoryKey: categoryKey,
-          totalQuestions: isRandom10 ? 10 : questionsToUse.length,
+          totalQuestions: questionsToUse.length,
         ),
       ),
     );
@@ -221,19 +207,46 @@ class _HomePageState extends State<HomePage> {
     _loadUserData();
   }
 
-  void _startWeaknessReview(BuildContext context) async {
-    final navigator = Navigator.of(context);
+  void _showPremiumDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => const PremiumUpgradeDialog(),
+    );
+  }
+
+  void _startWeaknessReview(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (context) => CategoryReviewModal(
+        counts: _categoryWeaknessCounts,
+        categoryOrder: _appData!.categoryOrder,
+        onCategorySelected: (categoryKey) => _startWeaknessReviewByCategory(context, categoryKey),
+      ),
+    );
+  }
+
+  void _startWeaknessReviewByCategory(BuildContext context, String categoryKey) async {
     final weakTexts = await PrefsHelper.getWeakQuestions();
-    if (!mounted) return;
+    if (!mounted || _appData == null) return;
     if (weakTexts.isEmpty) return;
 
-    final weakQuizzes = QuizData.getQuizzesFromTexts(weakTexts);
+    final categoryQuizzes = _appData!.questions[categoryKey] ?? [];
+    if (categoryQuizzes.isEmpty) return;
+
+    final categoryQuestionsSet = categoryQuizzes.map((q) => q.question).toSet();
+    final weakQuizzes = _getQuizzesFromTexts(weakTexts)
+        .where((q) => categoryQuestionsSet.contains(q.question))
+        .toList();
     
+    if (weakQuizzes.isEmpty) return;
+
     AdManager.instance.preloadAd('result');
     AdManager.instance.preloadAd('quiz');
     AdManager.instance.preloadInterstitial();
 
-    await navigator.push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (context) => QuizPage(
           quizzes: weakQuizzes,
@@ -246,17 +259,18 @@ class _HomePageState extends State<HomePage> {
     _loadUserData();
   }
 
-  void _startQuizByCategory(BuildContext context, String partKey) {
-    List<Quiz> quizzes;
-    String highScoreKey;
-    switch(partKey) {
-      case 'part1': quizzes = QuizData.part1; highScoreKey = 'highscore_part1'; break;
-      case 'part2': quizzes = QuizData.part2; highScoreKey = 'highscore_part2'; break;
-      case 'part3': quizzes = QuizData.part3; highScoreKey = 'highscore_part3'; break;
-      case 'part4': quizzes = QuizData.part4; highScoreKey = 'highscore_part4'; break;
+  List<Quiz> _getQuizzesFromTexts(List<String> texts) {
+    if (_appData == null) return [];
+    
+    final allQuizzes = _appData!.questions.values.expand((element) => element).toList();
+    return allQuizzes.where((q) => texts.contains(q.question)).toList();
+  }
 
-      default: quizzes = []; highScoreKey = '';
-    }
+  void _startQuizByCategory(BuildContext context, String categoryKey) {
+    if (_appData == null) return;
+    
+    final quizzes = _appData!.questions[categoryKey] ?? [];
+    final highScoreKey = 'highscore_$categoryKey';
     
     if (quizzes.isEmpty) {
        ScaffoldMessenger.of(context).showSnackBar(
@@ -273,70 +287,79 @@ class _HomePageState extends State<HomePage> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
+    final l10n = AppLocalizations.of(context)!;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text("ドローン資格 二等"),
+        title: Text(_appData?.config.appTitle ?? l10n.appTitle),
       ),
       body: Column(
         children: [
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20.0),
+              padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 24.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const SizedBox(height: 10),
-                  const Text(
-                    "スキマ時間でサクサク合格！一問一答",
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: Colors.grey,
-                      fontWeight: FontWeight.bold,
+                  // Subtitle removed as per user request
+                  const SizedBox(height: 8),
+                  
+                  // Mode Toggle
+                  Center(
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: PurchaseManager.instance.isPremium,
+                      builder: (context, isPremium, child) {
+                        return ModeToggle(
+                          isSequential: _isSequentialMode,
+                          isPremium: isPremium,
+                          onModeChanged: (val) {
+                            setState(() {
+                              _isSequentialMode = val;
+                            });
+                          },
+                          onLockedTap: _showPremiumDialog,
+                        );
+                      },
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  // Part 1: 潜水業務
-                  _MenuButton(
-                    title: "航空法・ルール",
-                    icon: Icons.gavel,
-                    iconColor: Colors.blueAccent,
-                    onTap: () => _startQuizByCategory(context, 'part1'),
-                  ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 24),
 
-                  // Part 2: 送気、潜降及び浮上
-                  _MenuButton(
-                    title: "機体・システム",
-                    icon: Icons.settings_remote,
-                    iconColor: Colors.orange,
-                    onTap: () => _startQuizByCategory(context, 'part2'),
-                  ),
-                  const SizedBox(height: 16),
+                  // Dynamic Part Buttons
+                  if (_appData != null)
+                    ..._appData!.categoryOrder.asMap().entries.map((entry) {
+                      final index = entry.key;
+                      final catName = entry.value;
+                      
+                      // Predefined colors from original design
+                      final colors = [
+                        Colors.blueAccent,
+                        Colors.orange,
+                        Colors.redAccent,
+                        Colors.green,
+                        Colors.purpleAccent,
+                        Colors.teal,
+                      ];
+                      final color = colors[index % colors.length];
 
-                  // Part 3: 高気圧障害
-                  _MenuButton(
-                    title: "運航・安全管理",
-                    icon: Icons.security,
-                    iconColor: Colors.redAccent,
-                    onTap: () => _startQuizByCategory(context, 'part3'),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Part 4: 関係法令
-                  _MenuButton(
-                    title: "力学・気象・計算",
-                    icon: Icons.calculate,
-                    iconColor: Colors.green,
-                    onTap: () => _startQuizByCategory(context, 'part4'),
-                  ),
-                  const SizedBox(height: 40),
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: _MenuButton(
+                          title: catName,
+                          icon: Icons.menu_book_rounded,
+                          iconColor: color,
+                          onTap: () => _startQuizByCategory(context, catName),
+                        ),
+                      );
+                    }).toList(),
+                  if (_appData != null && _appData!.categoryOrder.isNotEmpty)
+                    const SizedBox(height: 24),
 
                   // Weakness Review
                   ElevatedButton.icon(
                     onPressed: _weaknessCount > 0 ? () => _startWeaknessReview(context) : null,
-                    icon: const Icon(Icons.refresh),
-                    label: Text("苦手を復習する ($_weaknessCount問)"),
+                    icon: const Icon(Icons.menu_book_rounded),
+                    label: Text(l10n.reviewWeakness(_weaknessCount)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.redAccent,
                       foregroundColor: Colors.white,
@@ -355,9 +378,11 @@ class _HomePageState extends State<HomePage> {
                     valueListenable: PurchaseManager.instance.isPremium,
                     builder: (context, isPremium, child) {
                       if (isPremium) return const SizedBox.shrink();
-                      return const Column(
+                      if (_appData?.config.nextAppEnabled == false) return const SizedBox.shrink();
+                      
+                      return Column(
                         children: [
-                          _SisterAppPromotion(),
+                          _SisterAppPromotion(config: _appData?.config),
                           const SizedBox(height: 10),
                         ],
                       );
@@ -476,6 +501,29 @@ class _QuizPageState extends State<QuizPage> {
   final List<Quiz> _correctQuizzesInReview = [];
   final List<Map<String, dynamic>> _answerHistory = [];
   Color _backgroundColor = const Color(0xFFF1F5F9);
+  bool _showTutorial = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkTutorial();
+  }
+
+  Future<void> _checkTutorial() async {
+    final shown = await PrefsHelper.isTutorialShown();
+    if (!shown && mounted) {
+      setState(() {
+        _showTutorial = true;
+      });
+    }
+  }
+
+  void _dismissTutorial() {
+    setState(() {
+      _showTutorial = false;
+    });
+    PrefsHelper.markTutorialShown();
+  }
 
   void _handleSwipeEnd(int previousIndex, int targetIndex, SwiperActivity activity) {
     if (activity is Swipe) {
@@ -495,12 +543,13 @@ class _QuizPageState extends State<QuizPage> {
           HapticFeedback.lightImpact();
           
           if (widget.isWeaknessReview) {
-            _correctQuizzesInReview.add(quiz);
+            _recordWeakness(quiz.question, true);
           }
         } else {
           _backgroundColor = Colors.red.withValues(alpha: 0.2);
           _incorrectQuizzes.add(quiz);
           HapticFeedback.heavyImpact();
+          _recordWeakness(quiz.question, false);
         }
       });
 
@@ -549,6 +598,15 @@ class _QuizPageState extends State<QuizPage> {
       await PrefsHelper.saveHighScore(widget.categoryKey!, _score);
     }
 
+    // Increment quiz completion count and check for review prompt
+    final completionCount = await PrefsHelper.incrementQuizCompletionCount();
+    if (completionCount == 3) {
+      final InAppReview inAppReview = InAppReview.instance;
+      if (await inAppReview.isAvailable()) {
+        inAppReview.requestReview();
+      }
+    }
+
     if (_incorrectQuizzes.isNotEmpty) {
       final incorrectTexts = _incorrectQuizzes.map((q) => q.question).toList();
       await PrefsHelper.addWeakQuestions(incorrectTexts);
@@ -589,6 +647,14 @@ class _QuizPageState extends State<QuizPage> {
     }
   }
 
+  Future<void> _recordWeakness(String question, bool isCorrect) async {
+    if (isCorrect) {
+      await PrefsHelper.removeWeakQuestions([question]);
+    } else {
+      await PrefsHelper.addWeakQuestions([question]);
+    }
+  }
+
   void _navigateToResult() {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
@@ -607,133 +673,136 @@ class _QuizPageState extends State<QuizPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.close, color: Colors.black54),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-      ),
-      extendBodyBehindAppBar: true, 
-      body: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        color: _backgroundColor,
-        child: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0),
-                child: Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    final l10n = AppLocalizations.of(context)!;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Scaffold(
+      body: Stack(
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            color: _backgroundColor,
+            child: SafeArea(
+              child: Column(
+                children: [
+                  // Custom Header Row
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 8, 24, 8),
+                    child: Row(
                       children: [
-                        Text(
-                          "第$_currentIndex問",
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black87,
+                        IconButton(
+                          icon: const Icon(Icons.chevron_left_rounded, color: Colors.black54, size: 40),
+                          onPressed: () => Navigator.of(context).pop(),
+                          iconSize: 40,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                        ),
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: _currentIndex / widget.totalQuestions,
+                              minHeight: 8,
+                              backgroundColor: Colors.grey[300],
+                              valueColor: const AlwaysStoppedAnimation<Color>(Colors.orange),
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 16),
                         Text(
                           "$_currentIndex / ${widget.totalQuestions}",
                           style: const TextStyle(
-                            fontSize: 16,
+                            fontSize: 14,
                             color: Colors.grey,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: _currentIndex / widget.totalQuestions,
-                        minHeight: 8,
-                        backgroundColor: Colors.grey[300],
-                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.orange),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
+                      child: AppinioSwiper(
+                        controller: controller,
+                        cardCount: widget.quizzes.length,
+                        loop: false,
+                        backgroundCardCount: 2,
+                        swipeOptions: const SwipeOptions.symmetric(horizontal: true, vertical: false),
+                        onSwipeEnd: _handleSwipeEnd,
+                        cardBuilder: (context, index) {
+                          return _buildCard(widget.quizzes[index]);
+                        },
                       ),
                     ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: AppinioSwiper(
-                  controller: controller,
-                  cardCount: widget.quizzes.length,
-                  loop: false,
-                  backgroundCardCount: 2,
-                  swipeOptions: const SwipeOptions.symmetric(horizontal: true, vertical: false),
-                  onSwipeEnd: _handleSwipeEnd,
-                  cardBuilder: (context, index) {
-                    return _buildCard(widget.quizzes[index]);
-                  },
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.only(bottom: 40, top: 20),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    ElevatedButton.icon(
-                      onPressed: () {
-                        controller.unswipe();
-                        setState(() {
-                          if (_currentIndex > 1) {
-                            _currentIndex--;
-                          }
-                          if (_answerHistory.isNotEmpty) {
-                            final last = _answerHistory.removeLast();
-                            final bool wasCorrect = last['result'];
-                            final Quiz quiz = last['quiz'];
-                            
-                            if (wasCorrect) {
-                              _score--;
-                              if (widget.isWeaknessReview) {
-                                _correctQuizzesInReview.remove(quiz);
+                  ),
+                  Container(
+                    padding: const EdgeInsets.only(bottom: 40, top: 20),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            controller.unswipe();
+                            setState(() {
+                              if (_currentIndex > 1) {
+                                _currentIndex--;
                               }
-                            } else {
-                              _incorrectQuizzes.remove(quiz);
-                            }
-                          }
-                        });
-                      },
-                      icon: const Icon(Icons.undo),
-                      label: const Text("元に戻す"),
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black87,
-                        elevation: 2,
-                      ),
+                              if (_answerHistory.isNotEmpty) {
+                                final last = _answerHistory.removeLast();
+                                final bool wasCorrect = last['result'];
+                                final Quiz quiz = last['quiz'];
+                                
+                                if (wasCorrect) {
+                                  _score--;
+                                  if (widget.isWeaknessReview) {
+                                    _correctQuizzesInReview.remove(quiz);
+                                  }
+                                } else {
+                                  _incorrectQuizzes.remove(quiz);
+                                }
+                              }
+                            });
+                          },
+                          icon: const Icon(Icons.undo),
+                          label: Text(l10n.back),
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.black87,
+                            elevation: 2,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                  // Ad Banner for Quiz
+                  SafeArea(
+                    top: false,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: PurchaseManager.instance.isPremium,
+                      builder: (context, isPremium, child) {
+                        if (isPremium) return const SizedBox.shrink();
+                        return const SizedBox(
+                          height: 60,
+                          child: AdBanner(adKey: 'quiz', keepAlive: true),
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ),
-              // Ad Banner for Quiz
-              SafeArea(
-                top: false,
-                child: ValueListenableBuilder<bool>(
-                  valueListenable: PurchaseManager.instance.isPremium,
-                  builder: (context, isPremium, child) {
-                    if (isPremium) return const SizedBox.shrink();
-                    return const SizedBox(
-                      height: 60,
-                      child: AdBanner(adKey: 'quiz', keepAlive: true),
-                    );
-                  },
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+          if (_showTutorial)
+            Positioned.fill(
+              child: TutorialOverlay(onDismiss: _dismissTutorial),
+            ),
+        ],
       ),
-    );
-  }
+    ),
+  );
+}
 
   Widget _buildCard(Quiz quiz) {
     bool hasImage = quiz.imagePath != null;
@@ -846,10 +915,19 @@ class _QuizPageState extends State<QuizPage> {
 }
 
 class _SisterAppPromotion extends StatelessWidget {
-  const _SisterAppPromotion();
+  final AppConfig? config;
+  const _SisterAppPromotion({this.config});
 
   Future<void> _launchURL(BuildContext context) async {
-    final Uri url = Uri.parse('https://apps.apple.com/app/id6758681333');
+    final l10n = AppLocalizations.of(context)!;
+    String urlString = config?.nextAppUrl ?? '6758681333';
+    
+    // If urlString is purely numeric, treat it as an Apple App ID
+    if (RegExp(r'^\d+$').hasMatch(urlString)) {
+      urlString = 'https://apps.apple.com/app/id$urlString';
+    }
+    
+    final Uri url = Uri.parse(urlString);
     
     showDialog(
       context: context,
@@ -865,6 +943,7 @@ class _SisterAppPromotion extends StatelessWidget {
                   width: 80,
                   height: 80,
                   decoration: BoxDecoration(
+                    color: Colors.deepOrange[50],
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: Colors.white, width: 2),
                     boxShadow: [
@@ -874,27 +953,24 @@ class _SisterAppPromotion extends StatelessWidget {
                         offset: const Offset(0, 4),
                       ),
                     ],
-                    image: const DecorationImage(
-                      image: const AssetImage('assets/icon/drone_icon_orange.png'),
-                      fit: BoxFit.cover,
-                    ),
                   ),
+                  child: const Icon(Icons.lightbulb_rounded, color: Colors.deepOrange, size: 40),
                 ),
                 const SizedBox(height: 16),
-                const Text(
-                  "ドローン資格一等も攻略！",
+                Text(
+                  config?.nextAppText != null ? config!.nextAppText : l10n.sisterAppDialogTitle,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
                     color: Colors.black87,
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  "App Storeを開いて、\n姉妹アプリのページに移動します。",
+                Text(
+                  l10n.sisterAppDialogBody,
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 14, color: Colors.grey),
+                  style: const TextStyle(fontSize: 14, color: Colors.grey),
                 ),
                 const SizedBox(height: 24),
                 Row(
@@ -902,7 +978,7 @@ class _SisterAppPromotion extends StatelessWidget {
                     Expanded(
                       child: TextButton(
                         onPressed: () => Navigator.of(context).pop(),
-                        child: const Text("キャンセル", style: TextStyle(color: Colors.grey)),
+                        child: Text(l10n.cancel, style: const TextStyle(color: Colors.grey)),
                       ),
                     ),
                     const SizedBox(width: 16),
@@ -913,7 +989,7 @@ class _SisterAppPromotion extends StatelessWidget {
                           if (!await launchUrl(url)) {
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('URLを開けませんでした')),
+                                SnackBar(content: Text(l10n.noData)), // Reuse or add more specific
                               );
                             }
                           }
@@ -926,7 +1002,7 @@ class _SisterAppPromotion extends StatelessWidget {
                             borderRadius: BorderRadius.circular(30),
                           ),
                         ),
-                        child: const Text("開く", style: TextStyle(fontWeight: FontWeight.bold)),
+                        child: Text(l10n.open, style: const TextStyle(fontWeight: FontWeight.bold)),
                       ),
                     ),
                   ],
@@ -941,8 +1017,10 @@ class _SisterAppPromotion extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     return Card(
       elevation: 4,
+      color: Colors.white,
       shadowColor: Colors.black.withOpacity(0.1),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
@@ -952,40 +1030,32 @@ class _SisterAppPromotion extends StatelessWidget {
           padding: const EdgeInsets.all(16.0),
           child: Row(
             children: [
-               ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.asset(
-                  'assets/icon/drone_icon_orange.png',
-                  width: 60,
-                  height: 60,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) {
-                    return Container(
-                      width: 60,
-                      height: 60,
-                      color: Colors.grey[200],
-                      child: const Icon(Icons.broken_image, color: Colors.grey),
-                    );
-                  },
+               Container(
+                width: 60,
+                height: 60,
+                decoration: BoxDecoration(
+                  color: Colors.deepOrange.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(12),
                 ),
+                child: const Icon(Icons.lightbulb_rounded, color: Colors.deepOrange, size: 32),
               ),
               const SizedBox(width: 16),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          "姉妹アプリが登場！",
-                          style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold),
-                        ),
-                        SizedBox(height: 4),
-                        Text(
-                          "ドローン資格一等も攻略！\n詳細はこちらから",
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, height: 1.4),
-                        ),
-                      ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.sisterAppPromoTitle,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold),
                     ),
-                  ),
+                    const SizedBox(height: 4),
+                    Text(
+                      config?.nextAppText != null ? config!.nextAppText : l10n.sisterAppPromoSubtitle,
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
               const Icon(Icons.launch, color: Colors.grey),
             ],
           ),
@@ -1021,7 +1091,9 @@ class ResultPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Scaffold(
       backgroundColor: const Color(0xFFF1F5F9),
       body: SafeArea( // 1. SafeArea内
         child: Column(
@@ -1187,7 +1259,7 @@ class ResultPage extends StatelessWidget {
                                   ),
                                 );
                               },
-                              icon: const Icon(Icons.refresh),
+                              icon: const Icon(Icons.menu_book_rounded),
                               label: const Text("ミスを確認"),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: Colors.orange,
@@ -1254,6 +1326,7 @@ class ResultPage extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

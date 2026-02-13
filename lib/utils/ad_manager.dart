@@ -20,7 +20,16 @@ class AdManager {
 
   final Map<String, PreloadedAd> _ads = {};
 
-  final String _adUnitId = 'ca-app-pub-3331079517737737/8913324642';
+  String _adUnitId = 'ca-app-pub-3331079517737737/8913324642';
+  String _interstitialAdUnitId = 'ca-app-pub-3331079517737737/2882811337';
+
+  String get adUnitId => _adUnitId;
+  String get interstitialAdUnitId => _interstitialAdUnitId;
+
+  void setAdUnitIds({required String bannerId, required String interstitialId}) {
+    if (bannerId.isNotEmpty) _adUnitId = bannerId;
+    if (interstitialId.isNotEmpty) _interstitialAdUnitId = interstitialId;
+  }
   
   // Test ID for debug (optional use)
   // final String _testAdUnitId = 'ca-app-pub-3940256099942544/6300978111';
@@ -76,7 +85,6 @@ class AdManager {
   InterstitialAd? _interstitialAd;
   
   // Real ID from user screenshot
-  final String _interstitialAdUnitId = 'ca-app-pub-3331079517737737/2882811337';
 
   void preloadInterstitial() {
     if (PurchaseManager.instance.isPremium.value) return;

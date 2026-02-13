@@ -4,6 +4,18 @@ class PrefsHelper {
   static const String _keyWeakQuestions = 'weak_questions';
   static const String _keyAdCounter = 'ad_counter';
   static const String _keyOfferShownV1 = 'special_offer_shown_v1';
+  static const String _keyTutorialShown = 'tutorial_shown_v1';
+  static const String _keyAppData = 'cached_app_data';
+
+  static Future<void> saveAppDataCache(String json) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAppData, json);
+  }
+
+  static Future<String?> getAppDataCache() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyAppData);
+  }
 
   static Future<bool> shouldShowInterstitial() async {
     final prefs = await SharedPreferences.getInstance();
@@ -76,5 +88,34 @@ class PrefsHelper {
   static Future<void> markSpecialOfferShown() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyOfferShownV1, true);
+  }
+
+  static Future<bool> isTutorialShown() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyTutorialShown) ?? false;
+  }
+
+  static Future<void> markTutorialShown() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyTutorialShown, true);
+  }
+  static const String _keyQuizCompletionCount = 'quiz_completion_count';
+
+  static Future<int> incrementQuizCompletionCount() async {
+    final prefs = await SharedPreferences.getInstance();
+    int current = prefs.getInt(_keyQuizCompletionCount) ?? 0;
+    current++;
+    await prefs.setInt(_keyQuizCompletionCount, current);
+    return current;
+  }
+
+  static Future<int> getQuizCompletionCount() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyQuizCompletionCount) ?? 0;
+  }
+
+  static Future<bool> shouldShowReviewPrompt() async {
+    final count = await getQuizCompletionCount();
+    return count == 3;
   }
 }
