@@ -106,6 +106,7 @@ class _HomePageState extends State<HomePage> {
   bool _isSequentialMode = false;
   Map<String, int> _categoryWeaknessCounts = {};
   AppData? _appData;
+  bool _hasError = false;
 
   @override
   void initState() {
@@ -137,6 +138,8 @@ class _HomePageState extends State<HomePage> {
         interstitialId: _appData!.config.adInterstitialId,
       );
       // PurchaseManager.instance.setProductId(_appData!.config.premiumProductId);
+    } else {
+      _hasError = true;
     }
 
     await _loadUserData();
@@ -288,6 +291,34 @@ class _HomePageState extends State<HomePage> {
     }
 
     final l10n = AppLocalizations.of(context)!;
+
+    if (_hasError || _appData == null) {
+      return Scaffold(
+        appBar: AppBar(title: Text(_appData?.config.appTitle ?? l10n.appTitle)),
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.error_outline, size: 60, color: Colors.grey),
+              const SizedBox(height: 16),
+              const Text('データの取得に失敗しました。\n通信環境を確認して再試行してください。', textAlign: TextAlign.center),
+              const SizedBox(height: 24),
+              ElevatedButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _isLoading = true;
+                    _hasError = false;
+                  });
+                  _initializeApp();
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('再試行'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
